@@ -1,15 +1,20 @@
 """Text-to-SQL con Cortex Analyst: app de Streamlit in Snowflake (EBIS · Tema 18 · Sesión 2).
 
-Pega este fichero entero en Snowsight » Projects » Streamlit » + Streamlit App, con el entorno de ejecución WAREHOUSE
-(el módulo _snowflake no existe en el entorno Container). Solo hay que cambiar SEMANTIC_VIEW (paso 4 de la guía).
-Dentro de Snowflake no hace falta usuario, contraseña ni host: la app usa la sesión ya abierta.
+Pega este fichero entero en Snowsight » Apps » Streamlit » + Streamlit App. Funciona en los dos entornos de ejecución:
+Warehouse (usa el módulo _snowflake) y Container (llama a la API REST con el token de la sesión). Solo hay que cambiar
+SEMANTIC_VIEW (paso 4 de la guía). Dentro de Snowflake no hace falta usuario, contraseña ni host: la app usa la sesión ya abierta.
 """
 import json
+import os
 
-import _snowflake
 import pandas as pd
 import streamlit as st
 from snowflake.snowpark.context import get_active_session
+
+try:  # entorno Warehouse
+    import _snowflake
+except ModuleNotFoundError:  # entorno Container: _snowflake no existe
+    _snowflake = None
 
 SEMANTIC_VIEW = "DEMO.PUBLIC.DEMO_EBIS"   # <- BASE_DE_DATOS.ESQUEMA.NOMBRE de TU Semantic View
 API_ENDPOINT = "/api/v2/cortex/analyst/message"
@@ -27,10 +32,23 @@ def para_la_api(messages: list) -> list:
 def ask_cortex(messages: list) -> dict:
     """Envía la conversación a Cortex Analyst y devuelve su respuesta (texto, SQL y sugerencias)."""
     body = {"messages": para_la_api(messages), "semantic_view": SEMANTIC_VIEW}
-    resp = _snowflake.send_snow_api_request("POST", API_ENDPOINT, {}, {}, body, None, API_TIMEOUT_MS)
-    contenido = json.loads(resp["content"])
-    if resp["status"] >= 400:
-        raise RuntimeError(f"Error {resp['status']} de Cortex Analyst: {contenido.get('message', contenido)}")
+    if _snowflake is not None:  # Warehouse
+        resp = _snowflake.send_snow_api_request("POST", API_ENDPOINT, {}, {}, body, None, API_TIMEOUT_MS)
+        status, contenido = resp["status"], json.loads(resp["content"])
+    else:  # Container: el token de la sesión está en este fichero y el host en una variable de entorno
+        import requests  # en Container viene con Streamlit; en Warehouse no hace falta
+        with open("/snowflake/session/token") as f:
+            token = f.read()
+        resp = requests.post(
+            f"https://{os.environ['SNOWFLAKE_HOST']}{API_ENDPOINT}",
+            json=body,
+            headers={"Authorization": f"Bearer {token}", "X-Snowflake-Authorization-Token-Type": "OAUTH",
+                     "Content-Type": "application/json", "Accept": "application/json"},
+            timeout=API_TIMEOUT_MS / 1000,
+        )
+        status, contenido = resp.status_code, resp.json()
+    if status >= 400:
+        raise RuntimeError(f"Error {status} de Cortex Analyst: {contenido.get('message', contenido)}")
     return contenido
 
 
